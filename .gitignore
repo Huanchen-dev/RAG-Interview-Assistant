@@ -20,6 +20,7 @@ ENV/
 chroma_db/
 chat_history/
 md5.txt
+参考代码/
 
 # ========================================
 # Streamlit 相关缓存
