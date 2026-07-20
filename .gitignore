@@ -13,20 +13,29 @@ venv/
 .venv/
 env/
 ENV/
+.env
 
 # ========================================
 # 项目运行时数据（本地数据库、聊天记录等，不提交到代码库）
 # ========================================
-chroma_db/
 chat_history/
-md5.txt
+logs/
 参考代码/
+教学/
+data/
+milvus_data.db/
+evaluation/results/
+docs/superpowers/
+docs/testing/
 
 # ========================================
 # Streamlit 相关缓存
 # ========================================
 .streamlit/secrets.toml
 .streamlit/secrets.toml.example
+.api_server.pid
+.api_server.port
+.streamlit_server.pid
 
 # ========================================
 # 编辑器/IDE 临时文件

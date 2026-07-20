@@ -1,31 +1,34 @@
 import os
-import config_data as config
 import hashlib
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+import uuid
+
 import fitz
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from docx import Document
 from pptx import Presentation
-import uuid  # 给每个块生成唯一 ID
-from vector_stores import VectorStoreService
+
+from backend.core import config
+from backend.repositories.vector_store import VectorStoreRepository
 
 
 def check_md5(md5_str: str):
+    config.md5_path.parent.mkdir(parents=True, exist_ok=True)
     if not os.path.exists(config.md5_path):
-        # 如果文件不存在，则此md5没有被处理过
-        open(config.md5_path, 'w', encoding='utf-8').close()
-        # 先创建一个空的 md5.txt（文件不存在就建一个）
+        config.md5_path.touch()
         return False
-    else:
-        for line in open(config.md5_path, 'r', encoding='utf-8').readlines():
-            line = line.strip()  # 处理字符串前后的空格和回车
+
+    with config.md5_path.open("r", encoding="utf-8") as md5_file:
+        for line in md5_file:
+            line = line.strip()
             if line == md5_str:
                 return True
 
-        return False
+    return False
 
 
 def save_md5(md5_str: str):
-    with open(config.md5_path, 'a', encoding='utf-8') as f:
+    config.md5_path.parent.mkdir(parents=True, exist_ok=True)
+    with config.md5_path.open("a", encoding="utf-8") as f:
         f.write(md5_str + '\n')
 
 
@@ -76,29 +79,34 @@ def parse_document(file_path: str) -> str:
         raise ValueError(f"不支持的文件格式: {ext}")
 
 
-class KnowledgeBaseService(object):
-    def __init__(self):
-        self.vector_service = VectorStoreService()
+class KnowledgeBaseService:
+    def __init__(
+        self,
+        vector_repository: VectorStoreRepository | None = None,
+    ):
+        self.vector_repository = vector_repository or VectorStoreRepository()
 
         # 文本分割器
-        self.parent_spliter = RecursiveCharacterTextSplitter(
+        self.parent_splitter = RecursiveCharacterTextSplitter(
             chunk_size=config.parent_chunk_size,  # 分割后的本文段最大长度
             chunk_overlap=config.parent_chunk_overlap,  # 连续文本段之间的字符重叠数量
             separators=config.parent_separators,  # 规定划分段落的符号
             length_function=len,  # len函数做长度统计
         )
 
-        self.child_spliter = RecursiveCharacterTextSplitter(
+        self.child_splitter = RecursiveCharacterTextSplitter(
             chunk_size=config.child_chunk_size,  # 分割后的本文段最大长度
             chunk_overlap=config.child_chunk_overlap,  # 连续文本段之间的字符重叠数量
             separators=config.child_separators,  # 规定划分段落的符号
             length_function=len,  # len函数做长度统计
         )
 
-    def upload_file(self, file_path: str) -> str:
+    def upload_file(self, file_path: str, source_name: str | None = None) -> str:
         # 解析文件
         text = parse_document(file_path)
-        source = os.path.basename(file_path)  # 取文件名，比如 "notes.pdf"
+        source = source_name or os.path.basename(file_path)
+        if not text.strip():
+            raise ValueError(f"文件没有可导入的文本内容: {source}")
 
         # 算md5，查重
         md5_hex = get_string_md5(text)
@@ -107,7 +115,7 @@ class KnowledgeBaseService(object):
 
 
         # 切出父块
-        parent_chunks = self.parent_spliter.split_text(text)
+        parent_chunks = self.parent_splitter.split_text(text)
 
         # 遍历父块，每个父块再切子块，组织成列表
         parents = []
@@ -121,8 +129,8 @@ class KnowledgeBaseService(object):
             })
 
             # 这个父块切出子块
-            children_chunk = self.child_spliter.split_text(parent_text)
-            for child_text in children_chunk:
+            child_chunks = self.child_splitter.split_text(parent_text)
+            for child_text in child_chunks:
                 children.append({
                     "id": str(uuid.uuid4()),
                     "text": child_text,
@@ -130,9 +138,12 @@ class KnowledgeBaseService(object):
                     "source": source
                 })
 
-        # 交给 VectorStoreService 存储
-        self.vector_service.insert(children, parents)
+        # 交给向量仓储层持久化
+        self.vector_repository.insert(children, parents)
 
         # 记录 MD5，下次就会被判定为"已存在"
         save_md5(md5_hex)
         return f"【成功】已载入知识库：{len(parents)} 个父块，{len(children)} 个子块"
+
+    def get_stats(self) -> dict:
+        return self.vector_repository.get_stats()
