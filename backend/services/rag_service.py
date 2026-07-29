@@ -1,4 +1,5 @@
 from langchain_community.chat_models import ChatTongyi
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.runnables import (
@@ -83,16 +84,51 @@ class RagService:
             logger.warning("Redis 初始化失败，已降级为无缓存模式: %s", exc)
             return None
 
-    def hyde_rewrite(self, query: str) -> str:
-        """HyDE: 先生成假设回答，再用假设回答做检索。"""
+    def _format_history_for_retrieval(
+        self,
+        history: list[BaseMessage] | None,
+    ) -> str:
+        """提取最近三轮对话，帮助 HyDE 理解当前问题中的指代。"""
+        if not history:
+            return "无"
+
+        lines = []
+        for message in history[-6:]:
+            content = str(message.content).strip()
+            if not content:
+                continue
+            role = "用户" if message.type == "human" else "助手"
+            lines.append(f"{role}：{content}")
+        return "\n".join(lines) or "无"
+
+    def hyde_rewrite(
+        self,
+        query: str,
+        history: list[BaseMessage] | None = None,
+    ) -> str:
+        """HyDE: 结合近期对话生成假设回答，再用假设回答做检索。"""
         hyde_prompt = ChatPromptTemplate.from_template(
-            "请简要回答以下问题。如果不确定，给出你认为最可能的回答。\n\n问题：{query}\n\n回答："
+            "请结合对话历史理解当前问题中的指代，并为当前问题生成一段"
+            "简短的假设答案，用于知识库检索。\n"
+            "如果没有历史或历史无关，只回答当前问题；如果不确定，"
+            "给出你认为最可能的回答。\n\n"
+            "对话历史：\n{history}\n\n"
+            "当前问题：{query}\n\n"
+            "假设答案："
         )
         chain = hyde_prompt | self.chat_model | StrOutputParser()
-        return chain.invoke({"query": query})
+        return chain.invoke({
+            "history": self._format_history_for_retrieval(history),
+            "query": query,
+        })
 
-    def retrieve_docs(self, query: str, top_k: int | None = None) -> list:
-        rewritten = self.hyde_rewrite(query)
+    def retrieve_docs(
+        self,
+        query: str,
+        top_k: int | None = None,
+        history: list[BaseMessage] | None = None,
+    ) -> list:
+        rewritten = self.hyde_rewrite(query, history=history)
         return self.vector_repository.search(
             rewritten,
             top_k=top_k or config.top_k,
@@ -112,7 +148,10 @@ class RagService:
 
         def retrieve(value: dict) -> str:
             query = value["input"]
-            docs = self.retrieve_docs(query)
+            docs = self.retrieve_docs(
+                query,
+                history=value.get("history", []),
+            )
             return self.format_docs(docs)
 
         def format_for_prompt(value: dict) -> dict:
@@ -152,6 +191,20 @@ class RagService:
             }
         }
 
+    def _save_history_turn(
+        self,
+        question: str,
+        answer: str,
+        session_id: str | None,
+    ) -> None:
+        """为没有经过 conversation_chain 的快速返回路径补写会话历史。"""
+        session_config = self._build_session_config(session_id)
+        history_session_id = session_config["configurable"]["session_id"]
+        get_history(history_session_id).add_messages([
+            HumanMessage(content=question),
+            AIMessage(content=answer),
+        ])
+
     def ask(self, question: str, session_id: str | None = None) -> dict:
         """
         问答入口：Redis → FAQ → RAG 三层查询。
@@ -164,6 +217,11 @@ class RagService:
             cached = self.cache.get(question, session_id=session_id)
             if cached:
                 cached["source"] = "Redis缓存"
+                self._save_history_turn(
+                    question,
+                    cached["answer"],
+                    session_id,
+                )
                 return cached
 
         # 第2层：查 MySQL FAQ
@@ -178,6 +236,11 @@ class RagService:
                         expire=3600,
                         session_id=session_id,
                     )
+                self._save_history_turn(
+                    question,
+                    faq_result["answer"],
+                    session_id,
+                )
                 return faq_result
 
         # 第3层：走 RAG
@@ -208,6 +271,11 @@ class RagService:
         if self.cache:
             cached = self.cache.get(question, session_id=session_id)
             if cached:
+                self._save_history_turn(
+                    question,
+                    cached["answer"],
+                    session_id,
+                )
                 yield {"content": cached["answer"], "source": "Redis缓存"}
                 return
 
@@ -222,6 +290,11 @@ class RagService:
                         expire=3600,
                         session_id=session_id,
                     )
+                self._save_history_turn(
+                    question,
+                    faq_result["answer"],
+                    session_id,
+                )
                 yield {"content": faq_result["answer"], "source": "FAQ"}
                 return
 
