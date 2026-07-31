@@ -32,11 +32,6 @@ class QuestionRequest(BaseModel):
     )
 
 
-class QuestionResponse(BaseModel):
-    answer: str
-    source: str
-
-
 class UploadResponse(BaseModel):
     file_name: str
     result: str
@@ -69,7 +64,7 @@ class ChatSessionResponse(BaseModel):
 
 
 # FastAPI 服务启动时初始化一次 RagService；
-# 每次 /qa 请求只复用这个对象调用 ask()。
+# 知识库管理与 /qa/stream 复用同一组仓储和模型资源。
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("FastAPI 服务启动，初始化 RAGService")
@@ -184,19 +179,6 @@ def stream_answer_events(
     except Exception as exc:
         logger.exception("流式问答接口处理失败")
         yield format_sse_event("error", {"message": str(exc)})
-
-
-@app.post("/qa", response_model=QuestionResponse, summary="普通智能问答")
-def ask_question(request: QuestionRequest) -> QuestionResponse:
-    try:
-        result = app.state.rag_service.ask(
-            request.question,
-            request.session_id,
-        )
-        return QuestionResponse(answer=result["answer"], source=result["source"])
-    except Exception as exc:
-        logger.exception("问答接口处理失败")
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @app.post("/qa/stream", summary="SSE 流式智能问答")

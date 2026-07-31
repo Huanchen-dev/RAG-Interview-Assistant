@@ -205,62 +205,6 @@ class RagService:
             AIMessage(content=answer),
         ])
 
-    def ask(self, question: str, session_id: str | None = None) -> dict:
-        """
-        问答入口：Redis → FAQ → RAG 三层查询。
-        Redis/FAQ 是可选增强，启动失败时自动降级到主 RAG 链路。
-        """
-        logger.info("收到问题: %s", question[:50])
-
-        # 第1层：查 Redis 缓存
-        if self.cache:
-            cached = self.cache.get(question, session_id=session_id)
-            if cached:
-                cached["source"] = "Redis缓存"
-                self._save_history_turn(
-                    question,
-                    cached["answer"],
-                    session_id,
-                )
-                return cached
-
-        # 第2层：查 MySQL FAQ
-        if self.faq_service:
-            faq_result = self.faq_service.search(question)
-            if faq_result:
-                if self.cache:
-                    self.cache.set(
-                        question,
-                        faq_result["answer"],
-                        source="FAQ",
-                        expire=3600,
-                        session_id=session_id,
-                    )
-                self._save_history_turn(
-                    question,
-                    faq_result["answer"],
-                    session_id,
-                )
-                return faq_result
-
-        # 第3层：走 RAG
-        answer = self.chain.invoke(
-            {"input": question},
-            self._build_session_config(session_id),
-        )
-        logger.info("RAG 生成答案完成")
-
-        if self.cache:
-            self.cache.set(
-                question,
-                answer,
-                source="RAG",
-                expire=1800,
-                session_id=session_id,
-            )
-
-        return {"answer": answer, "source": "RAG"}
-
     def stream(self, question: str, session_id: str | None = None):
         """
         流式问答入口：Redis/FAQ 命中时返回完整答案，RAG 逐块生成。

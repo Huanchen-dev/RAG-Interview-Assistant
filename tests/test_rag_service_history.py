@@ -124,7 +124,7 @@ class RagServiceHistoryTest(unittest.TestCase):
             ["BGE-M3是什么？", "它是一种嵌入模型。"],
         )
 
-    def test_cache_hit_is_saved_to_history(self):
+    def test_cache_stream_hit_is_saved_to_history(self):
         self.service.cache = FakeCache({
             "answer": "缓存答案",
             "source": "RAG",
@@ -136,10 +136,13 @@ class RagServiceHistoryTest(unittest.TestCase):
             "CHAT_HISTORY_DIR",
             Path(temp_dir),
         ):
-            result = self.service.ask("重复问题", SESSION_ID)
+            chunks = list(self.service.stream("重复问题", SESSION_ID))
             stored_messages = get_history(SESSION_ID).messages
 
-        self.assertEqual(result["source"], "Redis缓存")
+        self.assertEqual(
+            chunks,
+            [{"content": "缓存答案", "source": "Redis缓存"}],
+        )
         self.assertEqual(
             [message.content for message in stored_messages],
             ["重复问题", "缓存答案"],

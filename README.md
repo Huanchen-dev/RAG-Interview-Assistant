@@ -278,7 +278,6 @@ python -m streamlit run app.py
 | `GET` | `/knowledge/stats` | 查询父块与子块数量 |
 | `GET` | `/chat/sessions` | 获取历史会话列表 |
 | `GET` | `/chat/sessions/{session_id}` | 恢复指定会话 |
-| `POST` | `/qa` | 普通问答 |
 | `POST` | `/qa/stream` | SSE 流式问答 |
 
 问答请求体：
