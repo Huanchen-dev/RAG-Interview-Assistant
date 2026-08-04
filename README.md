@@ -162,11 +162,13 @@ Redis 和 MySQL FAQ 由环境变量控制是否启用。启用后若连接失败
 │       ├── vector_store.py             # BGE-M3、Milvus 与混合检索
 │       ├── chat_history.py             # 会话历史持久化
 │       └── redis_cache.py              # Redis 会话级问答缓存
-└── evaluation/
-    ├── build_dataset.py                # 构建 RAGAS 四字段评估集
-    ├── run_evaluation.py               # 执行四项评估指标
-    ├── data/                           # 人工题库与生成的评估样本
-    └── results/                        # CSV、JSON 评估结果
+├── evaluation/
+│   ├── build_dataset.py                # 构建 RAGAS 四字段评估集
+│   ├── run_evaluation.py               # 执行四项评估指标
+│   ├── data/                           # 人工题库与生成的评估样本
+│   └── results/                        # CSV、JSON 评估结果
+└── docs/
+    └── images/                         # README 人工验收截图
 ```
 
 以下目录属于本地运行数据，默认不提交到仓库：
@@ -308,15 +310,27 @@ SSE 接口可能返回三类事件：
 ```json
 [
   {
-    "user_input": "什么是父子块切分？",
-    "reference": "父子块切分使用小块进行检索，命中后回溯大块以补充完整上下文。"
+    "user_input": "为什么父子块检索通常比只检索大块或只检索小块更合适？",
+    "reference": "大块能保留完整语义但定位不够精准，小块检索更精准但可能缺少上下文。父子块方案检索子块，命中后通过 parent_id 返回对应父块。"
   }
 ]
 ```
 
 评估题库属于本地数据。如果克隆后的项目中没有 `evaluation/data/`，按以上结构创建即可。
 
+本轮验收使用 5 道来自个人 Obsidian 技术笔记的知识点问题：
+
+| 题号 | 实际问题 | 检查目标 |
+|---|---|---|
+| Q1 | 为什么父子块检索通常比只检索大块或只检索小块更合适？ | 父子块召回与完整上下文 |
+| Q2 | 在知识问答系统中，Redis缓存、FAQ和RAG分别适合处理什么问题，为什么通常按这个顺序查询？ | 三层问答职责与工程取舍 |
+| Q3 | 怎样判断一个大模型问答接口是真流式输出，而不是把完整答案生成后再切片展示？ | SSE端到端流式机制 |
+| Q4 | RAGAS中的Faithfulness、Context Precision和Context Recall分别衡量什么？ | RAGAS指标理解 |
+| Q5 | 使用MD5进行文档去重时，为什么应在向量数据库写入成功后再保存MD5？这种去重方式有什么边界？ | 导入一致性与文件级去重边界 |
+
 ### 2. 生成四字段评估集
+
+Milvus Lite 本地数据库同一时间只能由一个进程持有。运行评估前先停止 FastAPI，释放 `milvus_data.db` 的文件锁，避免出现 `DataDirLockedError`。
 
 ```powershell
 python -m evaluation.build_dataset
@@ -363,15 +377,54 @@ evaluation/results/ragas_eval_result.csv
 evaluation/results/ragas_eval_result.json
 ```
 
+### 4. 本次五题评估结果
+
+本轮使用真实 RAG 链路生成 `response` 与 `retrieved_contexts`，再由 Qwen3-Max 逐项评分：
+
+| 题号 | Faithfulness | Context Precision | Context Recall | Answer Correctness |
+|---|---:|---:|---:|---:|
+| Q1 | 0.8000 | 1.0000 | 1.0000 | 0.6047 |
+| Q2 | 0.9000 | 1.0000 | 1.0000 | 0.7273 |
+| Q3 | 0.9091 | 1.0000 | 1.0000 | 0.8837 |
+| Q4 | 1.0000 | 1.0000 | 1.0000 | 0.7000 |
+| Q5 | 0.9412 | 1.0000 | 1.0000 | 0.5385 |
+| **平均值** | **0.9101** | **1.0000** | **1.0000** | **0.6908** |
+
+5 道题的 Context Precision 与 Context Recall 均为 1.0，说明本批样本需要的证据已被完整召回且相关内容排在前面。Q5 的 Answer Correctness 最低；人工对照后确认系统回答覆盖了参考答案中的MD5保存顺序、错误跳过风险、字节级去重和语义去重边界，但系统额外补充了故障示例与细粒度去重方案，因此该分数更多反映答案展开程度与参考答案口径差异，不能直接判定为检索失败。
+
+![五题RAGAS评估结果](docs/images/ragas-five-question-results.png)
+
+评估完成后可以重新启动 FastAPI，恢复页面问答服务。
+
+## 人工验收演示
+
+### RAG混合检索与来源展示
+
+知识点问题通过稠密、稀疏双路检索与RRF融合得到回答，页面明确显示来源为 `RAG`。
+
+![RAG混合检索问答](docs/images/rag-hybrid-retrieval.png)
+
+### 同一会话上下文追问
+
+第二轮使用“它们”承接上一轮的稠密检索与稀疏检索，系统结合会话历史解释原始分数为何不能直接相加，并给出RRF融合方式。
+
+![RAG上下文追问](docs/images/rag-history-follow-up.png)
+
+### FAQ与Redis缓存命中
+
+标准问题首次由MySQL FAQ返回；同一会话原样再次提问后命中Redis缓存，页面分别展示两种来源。
+
+![FAQ与Redis三层路由](docs/images/faq-redis-routing.png)
+
 ## 已完成验证
 
 当前完成的是本机功能验收和小样本评估，不等同于生产压测：
 
 - TXT、Markdown、PDF、DOCX、PPTX 五种格式均已成功导入。
-- 验收资料共生成 5 个父块、26 个子块，重复文件可被 MD5 正确拦截。
+- 本轮验收资料来自个人 Obsidian 技术笔记，5 个文件共生成 6 个父块、61 个子块；重复文件可被 MD5 正确拦截。
 - Redis 命中、FAQ 精确命中、RAG 回退三种回答来源均已在页面手动验证。
 - Redis 连接异常时可降级到 FAQ/RAG；MySQL 连接异常时可降级到 RAG，API 健康检查保持正常。
-- 3 条 RAGAS 样本中，Faithfulness、Context Precision、Context Recall 的平均分均为 1.0，Answer Correctness 平均分为 0.5586。该结果说明当前样本的检索与忠实度表现良好，但回答正确性仍会受到参考答案完整度和表述差异影响。
+- 5 条 RAGAS 样本的平均分为 Faithfulness 0.9101、Context Precision 1.0000、Context Recall 1.0000、Answer Correctness 0.6908。结果证明本批小样本的检索表现稳定，生成评分仍会受到参考答案完整度和回答展开程度影响。
 
 ## 环境变量
 
