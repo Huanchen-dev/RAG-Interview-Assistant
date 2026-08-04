@@ -8,7 +8,8 @@ class FAQService:
         # 连接 MySQL
         self.conn = pymysql.connect(
             host=host, user=user, password=password, database=database,
-            charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor  # DictCursor 让结果返回字典
+            charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor,
+            autocommit=True,  # 每次查询读取最新 FAQ，避免长连接停留在旧事务视图
         )
         logger.info("MySQL FAQ 连接成功: %s", database)
         self._create_table()  # 初始化表结构
